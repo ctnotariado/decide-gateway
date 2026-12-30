@@ -1,0 +1,62 @@
+services:
+  vllm:
+    image: vllm/vllm-openai:v0.36.0
+    ports:
+      - "127.0.0.1:${VLLM_PORT:-8000}:8000"
+    volumes:
+      - type: bind
+        source: ${MODEL_DIR:-/opt/models/Qwen4-35B-A3B-NVFP4}
+        target: /model
+        read_only: true
+        bind:
+          create_host_path: false
+    shm_size: 4gb
+    ulimits:
+      memlock: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_ID:-0}"]
+              capabilities: [gpu]
+    environment:
+      HF_HUB_OFFLINE: "1"
+      VLLM_USE_RUST_FRONTEND: "0"
+    command:
+      - /model
+      - --served-model-name
+      - qwen4
+      - --trust-remote-code
+      - --language-model-only
+      - --engram-config
+      - '{"cpu_offload":true,"dp_shared_memory":false}'
+      - --gpu-memory-utilization
+      - "${GPU_MEMORY_UTILIZATION:-0.95}"
+      - --max-model-len
+      - "8192"
+      - --max-num-seqs
+      - "4"
+      - --max-num-batched-tokens
+      - "2048"
+      - --enforce-eager
+      - --kv-cache-dtype
+      - nvfp4
+      - --attention-config.indexer_kv_dtype
+      - fp8
+      - --enable-prefix-caching
+      - --enable-prompt-tokens-details
+      - --default-chat-template-kwargs
+      - '{"enable_thinking":false}'
+      - --logprobs-mode
+      - raw_logprobs
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15m
+      retries: 5
