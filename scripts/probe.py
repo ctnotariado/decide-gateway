@@ -9,6 +9,8 @@ from time import perf_counter
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from decide.scoring import extract
+
 LABELS = {
     "A": "Solicitar información",
     "B": "Hablar con una persona",
@@ -47,29 +49,6 @@ def tokenize(url, model):
             raise ValueError(f"Se esperaba un token único para {label}: {tokens}")
         ids[label] = tokens[0]
     return ids
-
-
-def extract(response, ids):
-    choice = response["choices"][0]
-    steps = choice["logprobs"]["content"]
-    if response["usage"]["completion_tokens"] != 1 or len(steps) != 1:
-        raise ValueError("Se esperaba exactamente un token de salida")
-    step = steps[0]
-    # vLLM also returns the sampled token, which can fall outside the label set.
-    raw = {item["token"]: item["logprob"] for item in step["top_logprobs"]}
-    labels = {f"token_id:{token}": label for label, token in ids.items()}
-    missing = labels.keys() - raw.keys()
-    if missing:
-        raise ValueError(
-            f"Faltan logprobs de {sorted(missing)}. Recibidos: {list(raw)}"
-        )
-    scores = {label: raw[key] for key, label in labels.items()}
-    if any(not math.isfinite(x) or x > 0 for x in scores.values()):
-        raise ValueError(f"Logprobs inválidos: {scores}")
-    mass = math.fsum(map(math.exp, scores.values()))
-    if mass > 1.0001:
-        raise ValueError(f"Masa de etiquetas inválida: {mass}")
-    return scores, mass, labels.get(step["token"])
 
 
 def prompt(text):
