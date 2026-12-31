@@ -1,10 +1,12 @@
 """vLLM transport. All token IDs are local to one server/model pair."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import islice, product
 from string import ascii_uppercase, digits
 from time import perf_counter
+from typing import Any
 
 import httpx2 as httpx
 
@@ -12,9 +14,20 @@ from .prompts import SYSTEM
 from .schemas import Choice, Question, Score
 from .scoring import extract
 
+type PostFn = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+
 
 class BackendError(RuntimeError):
     """The upstream cannot produce a valid one-token readout."""
+
+
+class UpstreamStatusError(BackendError):
+    """An upstream vLLM handler returned an explicit HTTP status error."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
 
 
 @dataclass
@@ -29,19 +42,23 @@ class Readout:
 
 
 class Inference:
-    def __init__(self, client: httpx.AsyncClient, model: str):
+    def __init__(self, client: httpx.AsyncClient | PostFn, model: str):
         self.client = client
         self.model = model
         self._lock = asyncio.Lock()
         self._tokens: dict[str, int | None] = {}
 
     async def _post(self, path: str, **body) -> dict:
-        response = await self.client.post(path, json={"model": self.model, **body})
-        response.raise_for_status()
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise BackendError("vLLM returned invalid JSON") from exc
+        payload = {"model": self.model, **body}
+        if callable(self.client):
+            data = await self.client(path, payload)
+        else:
+            response = await self.client.post(path, json=payload)
+            response.raise_for_status()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise BackendError("vLLM returned invalid JSON") from exc
         if not isinstance(data, dict):
             raise BackendError("Expected a JSON object from vLLM")
         return data

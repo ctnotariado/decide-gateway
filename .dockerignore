@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+.ruff_cache
+.env
+__pycache__
+*.pyc
+*.egg-info
+docs
+scripts
+tests
+compose.yaml
+uv.lock

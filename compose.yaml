@@ -1,6 +1,7 @@
 services:
   vllm:
-    image: vllm/vllm-openai:v0.36.0
+    image: ${DECIDE_IMAGE:-decide-gateway:local}
+    build: .
     ports:
       - "127.0.0.1:${VLLM_PORT:-8000}:8000"
     volumes:
@@ -35,8 +36,10 @@ services:
       - "${GPU_MEMORY_UTILIZATION:-0.95}"
       - --max-model-len
       - "8192"
+      - --moe-backend
+      - "${MOE_BACKEND:-cutlass}"
       - --max-num-seqs
-      - "4"
+      - "${MAX_NUM_SEQS:-4}"
       - --max-num-batched-tokens
       - "2048"
       - --enforce-eager

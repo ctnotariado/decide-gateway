@@ -1,0 +1,73 @@
+# Workflow reutilizable para construir la imagen unificada (vLLM + endpoint plugin de Decisions),
+# comprobar que el plugin se registra correctamente en vLLM y publicarla en ghcr.io si se indican tags.
+name: Docker
+
+on:
+  workflow_call:
+    inputs:
+      versions:
+        description: Tags separados por espacios con los que se publica la imagen en ghcr.io, con las / cambiadas por - (vacío = no se publica)
+        type: string
+        default: ""
+      ref:
+        description: Commit o ref a construir (vacío = el del evento)
+        type: string
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-ctnotariado
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          load: true
+          tags: decide-gateway:test
+      - name: Verificar registro del endpoint plugin en vLLM
+        run: |
+          docker run --rm --network none --entrypoint python3 decide-gateway:test -c '
+          from fastapi import FastAPI
+          from vllm.plugins import load_endpoint_plugins
+          from vllm.plugins.endpoint_plugins.interface import attach_endpoint_plugins
+
+          plugins = load_endpoint_plugins(("generate",))
+          assert [p.name for p in plugins] == ["decide_gateway"], plugins
+          app = FastAPI()
+          attach_endpoint_plugins(app, ("generate",))
+          paths = {r.path for r in app.routes}
+          assert "/v1/decisions" in paths, paths
+          assert "/v1/models/{model:path}" in paths, paths
+          print("vLLM endpoint plugin OK:", [p.name for p in plugins])
+          '
+      - name: Calcular tags de la imagen
+        id: tags
+        if: inputs.versions
+        env:
+          VERSIONS: ${{ inputs.versions }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for V in $VERSIONS; do echo "$IMAGE:${V//\//-}"; done | paste -sd, - | sed 's/^/tags=/' >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.versions
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: inputs.versions
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ inputs.ref || github.sha }}
+            org.opencontainers.image.version=${{ inputs.versions }}

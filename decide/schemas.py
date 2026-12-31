@@ -3,7 +3,15 @@
 import json
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictStr,
+    model_validator,
+)
 
 
 class Schema(BaseModel):
@@ -184,3 +192,70 @@ class DecisionRequest(Schema):
                         )
                     calls.remove(key)
         return self
+
+
+class PredicateAnswer(Schema):
+    name: str | None = None
+    probability: float
+    type: Literal["predicate"]
+
+
+class ChoiceProbability(Schema):
+    probability: float
+    value: StrictStr | StrictBool
+
+
+class ChoiceAnswer(Schema):
+    choice: StrictStr | StrictBool
+    confidence: float
+    name: str | None = None
+    probabilities: list[ChoiceProbability]
+    type: Literal["choice"]
+
+
+class ScoreProbability(Schema):
+    label: str
+    probability: float
+    value: int
+
+
+class ScoreAnswer(Schema):
+    confidence: float
+    name: str | None = None
+    probabilities: list[ScoreProbability]
+    score: float
+    type: Literal["score"]
+
+
+class RefusalAnswer(Schema):
+    name: str | None = None
+    type: Literal["refusal"]
+
+
+type DecisionAnswer = Annotated[
+    PredicateAnswer | ChoiceAnswer | ScoreAnswer | RefusalAnswer,
+    Field(discriminator="type"),
+]
+
+
+class UsageInputTokensDetails(Schema):
+    cache_write_tokens: int
+    cached_tokens: int
+
+
+class UsageOutputTokensDetails(Schema):
+    reasoning_tokens: int
+
+
+class DecisionUsage(Schema):
+    input_tokens: int
+    input_tokens_details: UsageInputTokensDetails
+    output_tokens: int
+    output_tokens_details: UsageOutputTokensDetails
+    total_tokens: int
+
+
+class Decision(Schema):
+    answers: list[DecisionAnswer]
+    model: str
+    usage: DecisionUsage

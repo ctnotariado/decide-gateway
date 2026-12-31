@@ -2,13 +2,13 @@
 
 import asyncio
 import math
+from collections.abc import Iterable
 
 import httpx2 as httpx
-from openai.types.decision import Decision
 
 from . import prompts
-from .inference import Inference, Readout
-from .schemas import DecisionRequest
+from .inference import Inference, PostFn, Readout
+from .schemas import Decision, DecisionRequest
 from .scoring import answer
 
 
@@ -19,30 +19,41 @@ class UnknownModel(ValueError):
 class Engine:
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client: httpx.AsyncClient | PostFn,
         model: str = "qwen4",
         *,
         temperature: float = 2.18,
         prewarm: bool = False,
+        max_concurrency: int = 4,
+        served_models: Iterable[str] | None = None,
+        aliases: Iterable[str] = ("gpt-6-luna",),
     ):
         if not math.isfinite(temperature) or temperature <= 0:
             raise ValueError("Calibration temperature must be positive and finite")
+        if max_concurrency < 1:
+            raise ValueError("max_concurrency must be at least 1")
         self.inference = Inference(client, model)
         self.model = model
         self.temperature = temperature
         self.prewarm = prewarm
-        self._slots = asyncio.Semaphore(4)  # Matches --max-num-seqs in compose.yaml.
+        self._served_models = {model, *(served_models or ())}
+        self._aliases = {alias for alias in aliases if alias}
+        self._slots = asyncio.Semaphore(max_concurrency)
+
+    def resolve_model(self, model: str) -> str:
+        if model in self._served_models:
+            return model
+        if model in self._aliases:
+            return self.model
+        raise UnknownModel("Unknown model. Use the local model or the Decisions alias.")
 
     def check_model(self, model: str):
-        if model not in (self.model, "gpt-6-luna"):
-            raise UnknownModel(
-                "Unknown model. Use the local model or the Decisions alias."
-            )
+        self.resolve_model(model)
 
     async def decide(
         self, request: DecisionRequest, *, diagnostics: list[Readout] | None = None
     ) -> Decision:
-        self.check_model(request.model)
+        resolved_model = self.resolve_model(request.model)
         common = prompts.prefix(request)
 
         async def evaluate(index: int) -> Readout:
@@ -78,7 +89,7 @@ class Engine:
         outputs = sum(r.completion_tokens for r in reads)
         return Decision.model_validate(
             {
-                "model": self.model,
+                "model": resolved_model,
                 "answers": answers,
                 "usage": {
                     "input_tokens": inputs,

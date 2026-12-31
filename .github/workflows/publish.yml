@@ -1,0 +1,66 @@
+# Publica la imagen en ghcr.io/ctnotariado/decide-gateway:
+# - push a main: tags `latest` y `sha-<7chars>`
+# - push de tag v*: tags `<tag>` y `latest`
+# - ejecución manual (workflow_dispatch): tag indicado o nombre de la rama
+name: Publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag opcional en ghcr.io (vacío = nombre de la rama actual)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-ctnotariado
+    outputs:
+      versions: ${{ steps.tags.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6 # v3.6.1
+        with:
+          args: check
+      - uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6 # v3.6.1
+        with:
+          args: format --check
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - run: uv sync --locked
+      - run: uv run --locked python -m unittest discover -s tests -v
+      - name: Calcular versiones a publicar
+        id: tags
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSIONS="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSIONS="$GITHUB_REF_NAME latest"
+          else
+            VERSIONS="latest sha-${SHORT_SHA}"
+          fi
+          echo "versions=${VERSIONS}" >> "$GITHUB_OUTPUT"
+          echo "### Tags a publicar: \`${VERSIONS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  docker:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      versions: ${{ needs.prepare.outputs.versions }}
+      ref: ${{ github.sha }}

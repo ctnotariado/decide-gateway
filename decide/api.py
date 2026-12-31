@@ -7,11 +7,10 @@ import httpx2 as httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from openai.types.decision import Decision
 
 from .engine import Engine, UnknownModel
-from .inference import BackendError
-from .schemas import DecisionRequest
+from .inference import BackendError, UpstreamStatusError
+from .schemas import Decision, DecisionRequest
 
 
 def error(status: int, message: str, param: str | None = None, code: str | None = None):
@@ -42,6 +41,7 @@ def create_app(engine: Engine | None = None) -> FastAPI:
                 model=os.getenv("VLLM_MODEL", "qwen4"),
                 temperature=float(os.getenv("DECIDE_TEMPERATURE", "2.18")),
                 prewarm=os.getenv("DECIDE_PREWARM") == "1",
+                max_concurrency=int(os.getenv("DECIDE_MAX_CONCURRENCY", "4")),
             )
             yield
 
@@ -59,6 +59,17 @@ def create_app(engine: Engine | None = None) -> FastAPI:
     @app.exception_handler(UnknownModel)
     async def missing_model(_: Request, exc: UnknownModel):
         return error(404, str(exc), "model", "model_not_found")
+
+    @app.exception_handler(UpstreamStatusError)
+    async def upstream_status(_: Request, exc: UpstreamStatusError):
+        if exc.status_code == 400:
+            return error(
+                400,
+                "vLLM rejected the prompt. Check the context length and model settings.",
+            )
+        if exc.status_code in (429, 503):
+            return error(exc.status_code, "vLLM is busy")
+        return error(502, exc.message)
 
     @app.exception_handler(BackendError)
     async def invalid_result(_: Request, exc: BackendError):
